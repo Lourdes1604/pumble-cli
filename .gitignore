@@ -1,0 +1,7 @@
+# Nunca subir credenciales
+.env
+*.env
+.pumble.env
+.DS_Store
+__pycache__/
+*.pyc

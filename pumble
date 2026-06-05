@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""pumble — CLI mínimo para la API REST de Pumble.
+
+Lee la API key de $PUMBLE_API_KEY o de ~/.pumble.env.
+Uso rápido:
+  pumble dm <email|userId> <texto...>      DM directo a una persona
+  pumble send <canal> <texto...>           postear en un canal (por nombre)
+  pumble reply <channelId> <msgId> <texto> responder en hilo
+  pumble channels                          listar canales (id | tipo | nombre)
+  pumble users                             listar usuarios (id | email | nombre)
+  pumble messages <canal> [-n N]           últimos N mensajes de un canal
+  pumble delete <channelId> <msgId>        borrar un mensaje
+  pumble react <channelId> <msgId> <emoji> reaccionar
+  pumble whoami                            info de la cuenta de la key
+Flags: --json (salida cruda)  |  --id (tratar el arg de canal como channelId)
+"""
+import json, os, sys, urllib.request, urllib.error, urllib.parse
+
+BASE = "https://pumble-api-keys.addons.marketplace.cake.com"
+
+def load_key():
+    k = os.environ.get("PUMBLE_API_KEY")
+    if k:
+        return k
+    p = os.path.expanduser("~/.pumble.env")
+    if os.path.exists(p):
+        for line in open(p):
+            line = line.strip()
+            if "PUMBLE_API_KEY" in line and "=" in line:
+                v = line.split("=", 1)[1].strip().strip('"').strip("'")
+                if v:
+                    return v
+    sys.exit("ERROR: no encuentro PUMBLE_API_KEY (ni env ni ~/.pumble.env)")
+
+KEY = load_key()
+
+def call(method, path, body=None, query=None):
+    url = BASE + path
+    if query:
+        url += "?" + urllib.parse.urlencode(query)
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("ApiKey", KEY)
+    req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req) as r:
+            raw = r.read().decode()
+    except urllib.error.HTTPError as e:
+        sys.exit(f"ERROR {e.code}: {e.read().decode()[:300]}")
+    except urllib.error.URLError as e:
+        sys.exit(f"ERROR de red: {e}")
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return raw
+
+def main():
+    args = [a for a in sys.argv[1:]]
+    as_json = "--json" in args
+    use_id  = "--id" in args
+    args = [a for a in args if a not in ("--json", "--id")]
+    if not args:
+        print(__doc__); return
+    cmd, rest = args[0], args[1:]
+
+    if cmd == "dm":
+        if len(rest) < 2: sys.exit("uso: pumble dm <email|userId> <texto...>")
+        who, text = rest[0], " ".join(rest[1:])
+        body = {"text": text}
+        body["email" if "@" in who else "userId"] = who
+        out = call("POST", "/dmUser", body)
+        print(out if as_json else f"DM enviado (msg {out.get('id','?')})")
+
+    elif cmd == "send":
+        if len(rest) < 2: sys.exit("uso: pumble send <canal> <texto...>")
+        ch, text = rest[0], " ".join(rest[1:])
+        body = {"text": text, ("channelId" if use_id else "channel"): ch}
+        out = call("POST", "/sendMessage", body)
+        print(out if as_json else f"Enviado a {ch} (msg {out.get('id','?')})")
+
+    elif cmd == "reply":
+        if len(rest) < 3: sys.exit("uso: pumble reply <channelId> <msgId> <texto...>")
+        cid, mid, text = rest[0], rest[1], " ".join(rest[2:])
+        out = call("POST", "/sendReply", {"channelId": cid, "messageId": mid, "text": text})
+        print(out if as_json else f"Respuesta enviada (msg {out.get('id','?')})")
+
+    elif cmd == "channels":
+        out = call("GET", "/listChannels")
+        if as_json: print(json.dumps(out, ensure_ascii=False)); return
+        for c in out:
+            ch = c.get("channel", c)
+            print(f"{ch.get('id')} | {ch.get('channelType'):7} | {ch.get('name') or '(dm)'}")
+
+    elif cmd == "users":
+        out = call("GET", "/listUsers")
+        if as_json: print(json.dumps(out, ensure_ascii=False)); return
+        for u in out:
+            print(f"{u.get('id')} | {u.get('email') or '-':30} | {u.get('name')}")
+
+    elif cmd == "messages":
+        if not rest: sys.exit("uso: pumble messages <canal> [-n N] [--id]")
+        ch = rest[0]
+        n = 10
+        if "-n" in rest:
+            try: n = int(rest[rest.index("-n") + 1])
+            except Exception: pass
+        q = {("channelId" if use_id else "channel"): ch}
+        out = call("GET", "/listMessages", query=q)
+        if as_json: print(json.dumps(out, ensure_ascii=False)); return
+        msgs = out if isinstance(out, list) else out.get("messages", [])
+        for m in msgs[-n:]:
+            t = (m.get("text") or "").replace("\n", " ")[:70]
+            print(f"{m.get('id')} | {t}")
+
+    elif cmd == "delete":
+        if len(rest) < 2: sys.exit("uso: pumble delete <channelId> <msgId>")
+        out = call("DELETE", "/deleteMessage", query={"channelId": rest[0], "messageId": rest[1]})
+        print(out if as_json else "Mensaje borrado")
+
+    elif cmd == "react":
+        if len(rest) < 3: sys.exit("uso: pumble react <channelId> <msgId> <emoji>")
+        out = call("POST", "/addReaction", {"channelId": rest[0], "messageId": rest[1], "reaction": rest[2]})
+        print(out if as_json else "Reacción agregada")
+
+    elif cmd == "whoami":
+        out = call("GET", "/myInfo")
+        print(json.dumps(out, ensure_ascii=False, indent=2) if as_json else
+              f"{out.get('name','?')} | {out.get('email','?')} | id {out.get('id','?')}")
+
+    else:
+        sys.exit(f"comando desconocido: {cmd}\n{__doc__}")
+
+if __name__ == "__main__":
+    main()
